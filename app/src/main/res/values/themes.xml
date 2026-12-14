@@ -1,0 +1,7 @@
+<resources>
+    <style name="Theme.DriftAnchor" parent="Theme.Material3.Dark.NoActionBar">
+        <item name="colorPrimary">#7FA99B</item>
+        <item name="colorOnPrimary">#101614</item>
+        <item name="android:windowBackground">#121619</item>
+    </style>
+</resources>
