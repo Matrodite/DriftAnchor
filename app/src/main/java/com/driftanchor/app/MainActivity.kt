@@ -1,8 +1,6 @@
 package com.driftanchor.app
 
 import android.Manifest
-import android.app.AppOpsManager
-import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
 import android.graphics.Color
@@ -13,7 +11,6 @@ import android.os.Build
 import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
-import android.os.Process
 import android.provider.Settings
 import android.view.View
 import android.widget.EditText
@@ -50,7 +47,6 @@ class MainActivity : AppCompatActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
 
-        // Android 15+ edge-to-edge standard
         WindowCompat.setDecorFitsSystemWindows(window, false)
         WindowInsetsControllerCompat(window, window.decorView).apply {
             isAppearanceLightStatusBars = false
@@ -228,7 +224,7 @@ class MainActivity : AppCompatActivity() {
     override fun onResume() {
         super.onResume()
         refreshUI()
-        if (Prefs.isEnabled(this) && hasUsageStatsPermission() && Settings.canDrawOverlays(this)) {
+        if (Prefs.isEnabled(this) && Prefs.hasUsageStatsPermission(this) && Settings.canDrawOverlays(this)) {
             ContextCompat.startForegroundService(this, Intent(this, MonitorService::class.java))
         }
     }
@@ -243,7 +239,7 @@ class MainActivity : AppCompatActivity() {
     private fun toggleService() {
         val turningOn = !Prefs.isEnabled(this)
         if (turningOn) {
-            if (!hasUsageStatsPermission() || !Settings.canDrawOverlays(this)) {
+            if (!Prefs.hasUsageStatsPermission(this) || !Settings.canDrawOverlays(this)) {
                 Toast.makeText(this, "Please grant Usage Access and Display Over Apps first.", Toast.LENGTH_LONG).show()
                 return
             }
@@ -264,7 +260,7 @@ class MainActivity : AppCompatActivity() {
 
         statsTv.text = "Today's neutral snapshot:  ${Prefs.getTodayScrollMinutes(this)}m in loop apps  •  ${Prefs.getTodaySwitches(this)} app hops"
 
-        val hasUsage = hasUsageStatsPermission()
+        val hasUsage = Prefs.hasUsageStatsPermission(this)
         val hasOverlay = Settings.canDrawOverlays(this)
         val hasNotif = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
             ContextCompat.checkSelfPermission(this, Manifest.permission.POST_NOTIFICATIONS) == PackageManager.PERMISSION_GRANTED
@@ -289,23 +285,23 @@ class MainActivity : AppCompatActivity() {
         menuPreviewTv.text = "Edit Dopamine Starters (${Prefs.getDopamineMenu(this).size} saved)"
     }
 
-    private fun hasUsageStatsPermission(): Boolean {
-        val appOps = getSystemService(Context.APP_OPS_SERVICE) as AppOpsManager
-        val mode = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
-            appOps.unsafeCheckOpNoThrow(AppOpsManager.OPSTR_GET_USAGE_STATS, Process.myUid(), packageName)
-        } else {
-            @Suppress("DEPRECATION")
-            appOps.checkOpNoThrow(AppOpsManager.OPSTR_GET_USAGE_STATS, Process.myUid(), packageName)
-        }
-        return mode == AppOpsManager.MODE_ALLOWED
-    }
-
     private fun openTriggerAppsDialog() {
         appsCountTv.text = "Loading installed apps..."
         bgExecutor.execute {
             val pm = packageManager
-            val installed = pm.getInstalledApplications(PackageManager.GET_META_DATA)
-                .filter { it.packageName != packageName && pm.getLaunchIntentForPackage(it.packageName) != null }
+            val mainIntent = Intent(Intent.ACTION_MAIN).apply {
+                addCategory(Intent.CATEGORY_LAUNCHER)
+            }
+            val resolved = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                pm.queryIntentActivities(mainIntent, PackageManager.ResolveInfoFlags.of(0L))
+            } else {
+                @Suppress("DEPRECATION")
+                pm.queryIntentActivities(mainIntent, 0)
+            }
+            val installed = resolved
+                .map { it.activityInfo.applicationInfo }
+                .distinctBy { it.packageName }
+                .filter { it.packageName != packageName }
                 .map { it.packageName to pm.getApplicationLabel(it).toString() }
                 .sortedWith(compareByDescending<Pair<String, String>> {
                     Prefs.DEFAULT_TRIGGER_PACKAGES.contains(it.first)
@@ -347,10 +343,49 @@ class MainActivity : AppCompatActivity() {
         }
         listLayout.addView(input)
 
-        listLayout.addView(TextView(this).apply {
-            text = "Current starters:\n• " + items.joinToString("\n• ")
-            setPadding(0, dp(12), 0, 0)
-        })
+        val hintTv = TextView(this).apply {
+            text = "Tap any item below to remove it:"
+            textSize = 12f
+            setTextColor(UiColors.TEXT_MUTED)
+            setPadding(0, dp(12), 0, dp(6))
+        }
+        listLayout.addView(hintTv)
+
+        val scrollItems = ScrollView(this)
+        val itemsContainer = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+        }
+        scrollItems.addView(itemsContainer)
+        listLayout.addView(scrollItems, LinearLayout.LayoutParams(
+            LinearLayout.LayoutParams.MATCH_PARENT,
+            dp(220)
+        ))
+
+        fun renderItems() {
+            itemsContainer.removeAllViews()
+            items.forEachIndexed { index, item ->
+                val row = TextView(this).apply {
+                    text = "✕   $item"
+                    textSize = 14f
+                    setTextColor(UiColors.TEXT_PRIMARY)
+                    setPadding(dp(12), dp(10), dp(12), dp(10))
+                    background = pillDrawable(UiColors.CARD)
+                    setOnClickListener {
+                        if (items.size <= 1) {
+                            Toast.makeText(this@MainActivity, "Keep at least 1 starter!", Toast.LENGTH_SHORT).show()
+                        } else {
+                            items.removeAt(index)
+                            Prefs.setDopamineMenu(this@MainActivity, items)
+                            refreshUI()
+                            renderItems()
+                        }
+                    }
+                }
+                itemsContainer.addView(row)
+                itemsContainer.addView(spacer(6))
+            }
+        }
+        renderItems()
 
         activeDialog?.dismiss()
         activeDialog = AlertDialog.Builder(this)
@@ -368,7 +403,7 @@ class MainActivity : AppCompatActivity() {
                 Prefs.setDopamineMenu(this, Prefs.DEFAULT_DOPAMINE_MENU)
                 refreshUI()
             }
-            .setNegativeButton("Close", null)
+            .setNegativeButton("Done", null)
             .show()
     }
 

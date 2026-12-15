@@ -1,5 +1,6 @@
 package com.driftanchor.app
 
+import android.app.KeyguardManager
 import android.app.Notification
 import android.app.NotificationChannel
 import android.app.NotificationManager
@@ -19,6 +20,7 @@ import android.os.CountDownTimer
 import android.os.Handler
 import android.os.IBinder
 import android.os.Looper
+import android.os.PowerManager
 import android.os.VibrationEffect
 import android.os.Vibrator
 import android.os.VibratorManager
@@ -48,6 +50,8 @@ class MonitorService : Service() {
     private val handler = Handler(Looper.getMainLooper())
     private lateinit var windowManager: WindowManager
     private lateinit var usageStatsManager: UsageStatsManager
+    private lateinit var powerManager: PowerManager
+    private lateinit var keyguardManager: KeyguardManager
 
     private var pillView: TextView? = null
     private var pauseView: View? = null
@@ -74,6 +78,8 @@ class MonitorService : Service() {
         super.onCreate()
         windowManager = getSystemService(Context.WINDOW_SERVICE) as WindowManager
         usageStatsManager = getSystemService(Context.USAGE_STATS_SERVICE) as UsageStatsManager
+        powerManager = getSystemService(Context.POWER_SERVICE) as PowerManager
+        keyguardManager = getSystemService(Context.KEYGUARD_SERVICE) as KeyguardManager
         startForegroundNotification()
         handler.post(pollRunnable)
     }
@@ -135,6 +141,16 @@ class MonitorService : Service() {
     }
 
     private fun tick() {
+        val isScreenAwake = powerManager.isInteractive && !keyguardManager.isKeyguardLocked
+        if (!isScreenAwake) {
+            removePill()
+            awayFromTriggersMs += POLL_MS
+            if (awayFromTriggersMs >= SESSION_RESET_AWAY_MS) {
+                resetSession()
+            }
+            return
+        }
+
         val now = System.currentTimeMillis()
         val detected = queryCurrentForegroundApp(now)
         if (detected != null) {
@@ -186,16 +202,20 @@ class MonitorService : Service() {
         } else {
             awayFromTriggersMs += POLL_MS
             if (awayFromTriggersMs >= SESSION_RESET_AWAY_MS) {
-                flushScrollStats()
-                sessionScrollMs = 0L
-                lastPingBucket = 0
-                lastTriggerPkg = null
-                recentSwitches.clear()
-                removePill()
+                resetSession()
             } else if (fg == packageName) {
                 removePill()
             }
         }
+    }
+
+    private fun resetSession() {
+        flushScrollStats()
+        sessionScrollMs = 0L
+        lastPingBucket = 0
+        lastTriggerPkg = null
+        recentSwitches.clear()
+        removePill()
     }
 
     private fun flushScrollStats() {
@@ -241,7 +261,7 @@ class MonitorService : Service() {
                 getSystemService(Context.VIBRATOR_SERVICE) as Vibrator
             }
             if (vibrator.hasVibrator()) {
-                vibrator.vibrate(VibrationEffect.createWaveform(longArrayOf(0, 70, 120, 70), -1))
+                vibrator.vibrate(VibrationEffect.createWaveform(longArrayOf(0, 120, 100, 120), -1))
             }
         } catch (_: Exception) {
         }
@@ -266,6 +286,9 @@ class MonitorService : Service() {
             val screenW = resources.displayMetrics.widthPixels
             val screenH = resources.displayMetrics.heightPixels
 
+            val savedX = Prefs.getPillX(this, dp(16))
+            val savedY = Prefs.getPillY(this, dp(48))
+
             val params = WindowManager.LayoutParams(
                 WindowManager.LayoutParams.WRAP_CONTENT,
                 WindowManager.LayoutParams.WRAP_CONTENT,
@@ -275,8 +298,8 @@ class MonitorService : Service() {
                 PixelFormat.TRANSLUCENT
             ).apply {
                 gravity = Gravity.TOP or Gravity.END
-                x = dp(16)
-                y = dp(48)
+                x = savedX.coerceIn(0, (screenW - dp(80)).coerceAtLeast(0))
+                y = savedY.coerceIn(dp(24), (screenH - dp(60)).coerceAtLeast(dp(24)))
             }
 
             val tv = object : TextView(this) {
@@ -319,15 +342,21 @@ class MonitorService : Service() {
                         if (abs(dx) > touchSlop || abs(dy) > touchSlop) {
                             moved = true
                         }
-                        params.x = (initialX - dx.toInt()).coerceIn(0, (screenW - dp(80)).coerceAtLeast(0))
-                        params.y = (initialY + dy.toInt()).coerceIn(dp(24), (screenH - dp(60)).coerceAtLeast(dp(24)))
+                        val maxW = (resources.displayMetrics.widthPixels - dp(80)).coerceAtLeast(0)
+                        val maxH = (resources.displayMetrics.heightPixels - dp(60)).coerceAtLeast(dp(24))
+                        params.x = (initialX - dx.toInt()).coerceIn(0, maxW)
+                        params.y = (initialY + dy.toInt()).coerceIn(dp(24), maxH)
                         try {
                             windowManager.updateViewLayout(tv, params)
                         } catch (_: Exception) {}
                         true
                     }
                     MotionEvent.ACTION_UP -> {
-                        if (!moved) view.performClick()
+                        if (moved) {
+                            Prefs.setPillPosition(this@MonitorService, params.x, params.y)
+                        } else {
+                            view.performClick()
+                        }
                         true
                     }
                     else -> false
@@ -432,9 +461,7 @@ class MonitorService : Service() {
             })
             contentContainer.addView(spacer(10))
             contentContainer.addView(makeActionButton("⏱  5 More Intentional Minutes", UiColors.CARD_ALT, UiColors.SAND) {
-                snoozeUntilMs = System.currentTimeMillis() + 5 * 60_000L
-                recentSwitches.clear()
-                removePauseOverlay()
+                snoozeFiveMinutes()
             })
             contentContainer.addView(spacer(10))
             contentContainer.addView(makeActionButton("🏠  I'm Done — Go Home", Color.parseColor("#362727"), UiColors.EXIT_TEXT) {
@@ -477,6 +504,12 @@ class MonitorService : Service() {
             pauseView = root
         } catch (_: Exception) {
         }
+    }
+
+    private fun snoozeFiveMinutes() {
+        snoozeUntilMs = System.currentTimeMillis() + 5 * 60_000L
+        recentSwitches.clear()
+        removePauseOverlay()
     }
 
     private fun renderDopamineStarters(container: LinearLayout, onBack: () -> Unit) {
@@ -554,7 +587,11 @@ class MonitorService : Service() {
                     goHome()
                 })
                 container.addView(spacer(8))
-                container.addView(makeActionButton("Back to options", UiColors.CARD_ALT, UiColors.TEXT_MUTED) { onBack() })
+                container.addView(makeActionButton("⏱  Continue (5 intentional mins)", UiColors.CARD_ALT, UiColors.SAND) {
+                    snoozeFiveMinutes()
+                })
+                container.addView(spacer(8))
+                container.addView(makeActionButton("Back to options", UiColors.CARD, UiColors.TEXT_MUTED) { onBack() })
             }
         }.start()
     }
