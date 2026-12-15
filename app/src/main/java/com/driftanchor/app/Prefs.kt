@@ -1,7 +1,10 @@
 package com.driftanchor.app
 
+import android.app.AppOpsManager
 import android.content.Context
 import android.graphics.Color
+import android.os.Build
+import android.os.Process
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
@@ -49,6 +52,17 @@ object Prefs {
 
     private fun prefs(ctx: Context) = ctx.getSharedPreferences(PREF_NAME, Context.MODE_PRIVATE)
 
+    fun hasUsageStatsPermission(ctx: Context): Boolean {
+        val appOps = ctx.getSystemService(Context.APP_OPS_SERVICE) as AppOpsManager
+        val mode = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+            appOps.unsafeCheckOpNoThrow(AppOpsManager.OPSTR_GET_USAGE_STATS, Process.myUid(), ctx.packageName)
+        } else {
+            @Suppress("DEPRECATION")
+            appOps.checkOpNoThrow(AppOpsManager.OPSTR_GET_USAGE_STATS, Process.myUid(), ctx.packageName)
+        }
+        return mode == AppOpsManager.MODE_ALLOWED
+    }
+
     fun isEnabled(ctx: Context): Boolean = prefs(ctx).getBoolean("enabled", false)
     fun setEnabled(ctx: Context, value: Boolean) = prefs(ctx).edit().putBoolean("enabled", value).apply()
 
@@ -62,6 +76,12 @@ object Prefs {
 
     fun isPillEnabled(ctx: Context): Boolean = prefs(ctx).getBoolean("pill_enabled", true)
     fun setPillEnabled(ctx: Context, v: Boolean) = prefs(ctx).edit().putBoolean("pill_enabled", v).apply()
+
+    fun getPillX(ctx: Context, defaultX: Int): Int = prefs(ctx).getInt("pill_x", defaultX)
+    fun getPillY(ctx: Context, defaultY: Int): Int = prefs(ctx).getInt("pill_y", defaultY)
+    fun setPillPosition(ctx: Context, x: Int, y: Int) {
+        prefs(ctx).edit().putInt("pill_x", x).putInt("pill_y", y).apply()
+    }
 
     fun getTriggerApps(ctx: Context): Set<String> {
         return prefs(ctx).getStringSet("trigger_apps", null)?.toSet() ?: DEFAULT_TRIGGER_PACKAGES
