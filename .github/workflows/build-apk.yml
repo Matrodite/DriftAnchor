@@ -3,10 +3,16 @@ name: Build DriftAnchor APK
 on:
   push:
     branches: [ main, master ]
+    paths-ignore:
+      - '**.md'
+      - 'LICENSE'
+      - 'assets/**'
+    tags:
+      - 'v*'
   workflow_dispatch:
 
 permissions:
-  contents: read
+  contents: write
 
 jobs:
   build:
@@ -44,3 +50,16 @@ jobs:
         with:
           name: DriftAnchor-APK
           path: app/build/outputs/apk/debug/app-debug.apk
+
+      - name: Attach APK to GitHub Release
+        if: startsWith(github.ref, 'refs/tags/v')
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          APK_NAME="DriftAnchor-${{ github.ref_name }}.apk"
+          cp app/build/outputs/apk/debug/app-debug.apk "$APK_NAME"
+          if gh release view "${{ github.ref_name }}" >/dev/null 2>&1; then
+            gh release upload "${{ github.ref_name }}" "$APK_NAME" --clobber
+          else
+            gh release create "${{ github.ref_name }}" "$APK_NAME" --title "DriftAnchor ${{ github.ref_name }}" --generate-notes
+          fi
