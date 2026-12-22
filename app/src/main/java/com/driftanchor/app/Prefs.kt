@@ -77,10 +77,14 @@ object Prefs {
     fun isPillEnabled(ctx: Context): Boolean = prefs(ctx).getBoolean("pill_enabled", true)
     fun setPillEnabled(ctx: Context, v: Boolean) = prefs(ctx).edit().putBoolean("pill_enabled", v).apply()
 
-    fun getPillX(ctx: Context, defaultX: Int): Int = prefs(ctx).getInt("pill_x", defaultX)
-    fun getPillY(ctx: Context, defaultY: Int): Int = prefs(ctx).getInt("pill_y", defaultY)
-    fun setPillPosition(ctx: Context, x: Int, y: Int) {
-        prefs(ctx).edit().putInt("pill_x", x).putInt("pill_y", y).apply()
+    fun getPillCorner(ctx: Context, isLandscape: Boolean): Int {
+        val key = if (isLandscape) "pill_corner_land" else "pill_corner_port"
+        return prefs(ctx).getInt(key, 0).coerceIn(0, 3)
+    }
+
+    fun setPillCorner(ctx: Context, isLandscape: Boolean, corner: Int) {
+        val key = if (isLandscape) "pill_corner_land" else "pill_corner_port"
+        prefs(ctx).edit().putInt(key, corner.coerceIn(0, 3)).apply()
     }
 
     fun getTriggerApps(ctx: Context): Set<String> {

@@ -11,6 +11,7 @@ import android.app.usage.UsageStatsManager
 import android.content.Context
 import android.content.Intent
 import android.content.pm.ServiceInfo
+import android.content.res.Configuration
 import android.graphics.Color
 import android.graphics.PixelFormat
 import android.graphics.Typeface
@@ -27,14 +28,11 @@ import android.os.VibratorManager
 import android.provider.Settings
 import android.view.Gravity
 import android.view.KeyEvent
-import android.view.MotionEvent
 import android.view.View
-import android.view.ViewConfiguration
 import android.view.WindowManager
 import android.widget.LinearLayout
 import android.widget.TextView
 import androidx.core.app.NotificationCompat
-import kotlin.math.abs
 
 class MonitorService : Service() {
 
@@ -54,11 +52,16 @@ class MonitorService : Service() {
     private lateinit var keyguardManager: KeyguardManager
 
     private var pillView: TextView? = null
+    private var pillParams: WindowManager.LayoutParams? = null
+    private var lastPillLabel: String? = null
+    private var lastPillColor: Int? = null
+    private var lastOrientation: Int = -1
     private var pauseView: View? = null
     private var breathTimer: CountDownTimer? = null
 
     private var currentForegroundPkg: String? = null
     private var lastTriggerPkg: String? = null
+    private var lastTriggerTimeMs = 0L
     private val recentSwitches = ArrayDeque<Long>()
 
     private var sessionScrollMs = 0L
@@ -105,6 +108,22 @@ class MonitorService : Service() {
     }
 
     override fun onBind(intent: Intent?): IBinder? = null
+
+    override fun onConfigurationChanged(newConfig: Configuration) {
+        super.onConfigurationChanged(newConfig)
+        if (newConfig.orientation != lastOrientation) {
+            lastOrientation = newConfig.orientation
+            val tv = pillView
+            val params = pillParams
+            if (tv != null && params != null) {
+                val landscape = newConfig.orientation == Configuration.ORIENTATION_LANDSCAPE
+                applyPillCorner(params, landscape)
+                try {
+                    windowManager.updateViewLayout(tv, params)
+                } catch (_: Exception) {}
+            }
+        }
+    }
 
     private fun startForegroundNotification() {
         val nm = getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
@@ -169,16 +188,20 @@ class MonitorService : Service() {
                 flushScrollStats()
             }
 
+            val windowMs = Prefs.getWindowMinutes(this) * 60_000L
+            if (lastTriggerPkg != null && (now - lastTriggerTimeMs) > windowMs) {
+                lastTriggerPkg = null
+            }
+            while (recentSwitches.isNotEmpty() && (now - recentSwitches.first()) > windowMs) {
+                recentSwitches.removeFirst()
+            }
+
             if (lastTriggerPkg != null && lastTriggerPkg != fg) {
                 recentSwitches.addLast(now)
                 Prefs.incrementSwitchCount(this)
             }
             lastTriggerPkg = fg
-
-            val windowMs = Prefs.getWindowMinutes(this) * 60_000L
-            while (recentSwitches.isNotEmpty() && (now - recentSwitches.first()) > windowMs) {
-                recentSwitches.removeFirst()
-            }
+            lastTriggerTimeMs = now
 
             val pingMin = Prefs.getPingMinutes(this)
             if (pingMin > 0) {
@@ -213,8 +236,6 @@ class MonitorService : Service() {
         flushScrollStats()
         sessionScrollMs = 0L
         lastPingBucket = 0
-        lastTriggerPkg = null
-        recentSwitches.clear()
         removePill()
     }
 
@@ -267,6 +288,25 @@ class MonitorService : Service() {
         }
     }
 
+    private fun isLandscape(): Boolean {
+        return resources.configuration.orientation == Configuration.ORIENTATION_LANDSCAPE
+    }
+
+    private fun applyPillCorner(params: WindowManager.LayoutParams, isLandscape: Boolean) {
+        val corner = Prefs.getPillCorner(this, isLandscape)
+        params.gravity = when (corner) {
+            0 -> Gravity.TOP or Gravity.END
+            1 -> Gravity.TOP or Gravity.START
+            2 -> Gravity.BOTTOM or Gravity.START
+            else -> Gravity.BOTTOM or Gravity.END
+        }
+        params.x = dp(16)
+        params.y = when (corner) {
+            0, 1 -> dp(48)
+            else -> dp(72)
+        }
+    }
+
     private fun updateOrShowPill() {
         if (!Settings.canDrawOverlays(this)) return
 
@@ -281,14 +321,10 @@ class MonitorService : Service() {
             else -> UiColors.SAGE
         }
 
+        val orientation = resources.configuration.orientation
+        val landscape = orientation == Configuration.ORIENTATION_LANDSCAPE
+
         if (pillView == null) {
-            val touchSlop = ViewConfiguration.get(this).scaledTouchSlop
-            val screenW = resources.displayMetrics.widthPixels
-            val screenH = resources.displayMetrics.heightPixels
-
-            val savedX = Prefs.getPillX(this, dp(16))
-            val savedY = Prefs.getPillY(this, dp(48))
-
             val params = WindowManager.LayoutParams(
                 WindowManager.LayoutParams.WRAP_CONTENT,
                 WindowManager.LayoutParams.WRAP_CONTENT,
@@ -297,87 +333,69 @@ class MonitorService : Service() {
                     WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN,
                 PixelFormat.TRANSLUCENT
             ).apply {
-                gravity = Gravity.TOP or Gravity.END
-                x = savedX.coerceIn(0, (screenW - dp(80)).coerceAtLeast(0))
-                y = savedY.coerceIn(dp(24), (screenH - dp(60)).coerceAtLeast(dp(24)))
+                applyPillCorner(this, landscape)
             }
 
-            val tv = object : TextView(this) {
-                override fun performClick(): Boolean {
-                    super.performClick()
-                    val open = Intent(this@MonitorService, MainActivity::class.java).apply {
-                        flags = Intent.FLAG_ACTIVITY_NEW_TASK
-                    }
-                    startActivity(open)
-                    return true
-                }
-            }.apply {
+            val tv = TextView(this).apply {
                 textSize = 12f
                 typeface = Typeface.DEFAULT_BOLD
                 setTextColor(UiColors.BG)
                 setPadding(dp(12), dp(6), dp(12), dp(6))
                 elevation = 8f
-                contentDescription = "Scroll time and app switch counter"
-            }
-
-            var initialX = 0
-            var initialY = 0
-            var touchX = 0f
-            var touchY = 0f
-            var moved = false
-
-            tv.setOnTouchListener { view, event ->
-                when (event.action) {
-                    MotionEvent.ACTION_DOWN -> {
-                        initialX = params.x
-                        initialY = params.y
-                        touchX = event.rawX
-                        touchY = event.rawY
-                        moved = false
-                        true
+                contentDescription = "Scroll time and app switch counter. Tap to open, long-press to move corner."
+                setOnClickListener {
+                    val open = Intent(this@MonitorService, MainActivity::class.java).apply {
+                        flags = Intent.FLAG_ACTIVITY_NEW_TASK
                     }
-                    MotionEvent.ACTION_MOVE -> {
-                        val dx = event.rawX - touchX
-                        val dy = event.rawY - touchY
-                        if (abs(dx) > touchSlop || abs(dy) > touchSlop) {
-                            moved = true
-                        }
-                        val maxW = (resources.displayMetrics.widthPixels - dp(80)).coerceAtLeast(0)
-                        val maxH = (resources.displayMetrics.heightPixels - dp(60)).coerceAtLeast(dp(24))
-                        params.x = (initialX - dx.toInt()).coerceIn(0, maxW)
-                        params.y = (initialY + dy.toInt()).coerceIn(dp(24), maxH)
+                    startActivity(open)
+                }
+                setOnLongClickListener {
+                    val currentlyLandscape = isLandscape()
+                    val nextCorner = (Prefs.getPillCorner(this@MonitorService, currentlyLandscape) + 1) % 4
+                    Prefs.setPillCorner(this@MonitorService, currentlyLandscape, nextCorner)
+                    pillParams?.let { p ->
+                        applyPillCorner(p, currentlyLandscape)
                         try {
-                            windowManager.updateViewLayout(tv, params)
+                            windowManager.updateViewLayout(this, p)
                         } catch (_: Exception) {}
-                        true
                     }
-                    MotionEvent.ACTION_UP -> {
-                        if (moved) {
-                            Prefs.setPillPosition(this@MonitorService, params.x, params.y)
-                        } else {
-                            view.performClick()
-                        }
-                        true
-                    }
-                    else -> false
+                    true
                 }
             }
 
             try {
                 windowManager.addView(tv, params)
                 pillView = tv
+                pillParams = params
+                lastOrientation = orientation
+                lastPillLabel = null
+                lastPillColor = null
             } catch (_: Exception) {
                 return
             }
+        } else if (orientation != lastOrientation) {
+            lastOrientation = orientation
+            val tv = pillView
+            val p = pillParams
+            if (tv != null && p != null) {
+                applyPillCorner(p, landscape)
+                try {
+                    windowManager.updateViewLayout(tv, p)
+                } catch (_: Exception) {}
+            }
         }
 
-        pillView?.apply {
-            text = label
-            background = GradientDrawable().apply {
+        if (label != lastPillLabel) {
+            pillView?.text = label
+            lastPillLabel = label
+        }
+        if (bgColor != lastPillColor) {
+            pillView?.background = GradientDrawable().apply {
                 cornerRadius = dp(20).toFloat()
                 setColor(bgColor)
                 alpha = 230
             }
+            lastPillColor = bgColor
         }
     }
 
@@ -388,6 +406,9 @@ class MonitorService : Service() {
             } catch (_: Exception) {}
         }
         pillView = null
+        pillParams = null
+        lastPillLabel = null
+        lastPillColor = null
     }
 
     private fun showPatternPauseOverlay(testMode: Boolean) {
