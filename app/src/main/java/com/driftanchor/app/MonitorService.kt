@@ -69,6 +69,7 @@ class MonitorService : Service() {
     private var awayFromTriggersMs = 0L
     private var lastPingBucket = 0
     private var snoozeUntilMs = 0L
+    private var intentionalEndMs = 0L
 
     private val pollRunnable = object : Runnable {
         override fun run() {
@@ -212,6 +213,12 @@ class MonitorService : Service() {
                 }
             }
 
+            if (intentionalEndMs > 0L && now >= intentionalEndMs && pauseView == null) {
+                intentionalEndMs = 0L
+                gentleHapticPing()
+                showPatternPauseOverlay(testMode = false, timerExpired = true)
+            }
+
             if (Prefs.isPillEnabled(this) && pauseView == null) {
                 updateOrShowPill()
             } else if (!Prefs.isPillEnabled(this)) {
@@ -236,6 +243,8 @@ class MonitorService : Service() {
         flushScrollStats()
         sessionScrollMs = 0L
         lastPingBucket = 0
+        intentionalEndMs = 0L
+        snoozeUntilMs = 0L
         removePill()
     }
 
@@ -297,13 +306,17 @@ class MonitorService : Service() {
         params.gravity = when (corner) {
             0 -> Gravity.TOP or Gravity.END
             1 -> Gravity.TOP or Gravity.START
-            2 -> Gravity.BOTTOM or Gravity.START
-            else -> Gravity.BOTTOM or Gravity.END
+            2 -> Gravity.CENTER_VERTICAL or Gravity.START
+            else -> Gravity.TOP or Gravity.CENTER_HORIZONTAL
         }
-        params.x = dp(16)
+        params.x = when (corner) {
+            0, 1, 2 -> dp(16)
+            else -> 0
+        }
         params.y = when (corner) {
-            0, 1 -> dp(48)
-            else -> dp(72)
+            0, 1 -> if (isLandscape) dp(72) else dp(104)
+            2 -> 0
+            else -> if (isLandscape) dp(24) else dp(42)
         }
     }
 
@@ -312,13 +325,22 @@ class MonitorService : Service() {
 
         val mins = (sessionScrollMs / 60_000L).toInt()
         val secs = ((sessionScrollMs % 60_000L) / 1000L).toInt()
-        val timeText = if (mins > 0) "${mins}m" else "${secs}s"
-        val label = "⏱ $timeText  •  ↻ ${recentSwitches.size}"
-
-        val bgColor = when {
-            mins >= 25 -> UiColors.TERRACOTTA
-            mins >= 12 -> UiColors.AMBER
-            else -> UiColors.SAGE
+        val label: String
+        val bgColor: Int
+        if (intentionalEndMs > 0L) {
+            val remMs = (intentionalEndMs - System.currentTimeMillis()).coerceAtLeast(0L)
+            val remMin = ((remMs + 59_999L) / 60_000L).toInt()
+            val remSec = ((remMs + 999L) / 1000L).toInt().coerceAtMost(59)
+            label = if (remMs >= 60_000L) " ${remMin}m left" else " ${remSec}s left"
+            bgColor = if (remMs < 60_000L) UiColors.AMBER else UiColors.SAND
+        } else {
+            val timeText = if (mins > 0) "${mins}m" else "${secs}s"
+            label = "⏱ $timeText  •  ↻ ${recentSwitches.size}"
+            bgColor = when {
+                mins >= 25 -> UiColors.TERRACOTTA
+                mins >= 12 -> UiColors.AMBER
+                else -> UiColors.SAGE
+            }
         }
 
         val orientation = resources.configuration.orientation
@@ -411,7 +433,7 @@ class MonitorService : Service() {
         lastPillColor = null
     }
 
-    private fun showPatternPauseOverlay(testMode: Boolean) {
+    private fun showPatternPauseOverlay(testMode: Boolean, timerExpired: Boolean = false) {
         if (!Settings.canDrawOverlays(this)) return
         removePill()
         removePauseOverlay()
@@ -448,10 +470,10 @@ class MonitorService : Service() {
         }
 
         val headline = TextView(this).apply {
-            text = if (testMode) {
-                "Preview: Here's what pops up when app-hopping kicks in."
-            } else {
-                "You've hopped between $switches apps in $windowMin mins."
+            text = when {
+                testMode -> "Preview: Here's what pops up when app-hopping kicks in."
+                timerExpired -> "Your 5 intentional minutes are up."
+                else -> "You've hopped between $switches apps in $windowMin mins."
             }
             textSize = 20f
             typeface = Typeface.DEFAULT_BOLD
@@ -460,7 +482,11 @@ class MonitorService : Service() {
         }
 
         val sub = TextView(this).apply {
-            text = "Current scroll time: ${sessionMin}m. Are we scrolling to Rest, Stimulate, or Avoid something?"
+            text = if (timerExpired) {
+                "Ready to wrap up, or want another intentional check-in?"
+            } else {
+                "Current scroll time: ${sessionMin}m. Are we scrolling to Rest, Stimulate, or Avoid something?"
+            }
             textSize = 14f
             setTextColor(Color.parseColor("#AAB6B1"))
             setPadding(0, 0, 0, dp(20))
@@ -496,7 +522,6 @@ class MonitorService : Service() {
 
         root.setOnKeyListener { _, keyCode, event ->
             if (keyCode == KeyEvent.KEYCODE_BACK && event.action == KeyEvent.ACTION_UP) {
-                recentSwitches.clear()
                 removePauseOverlay()
                 goHome()
                 true
@@ -528,7 +553,9 @@ class MonitorService : Service() {
     }
 
     private fun snoozeFiveMinutes() {
-        snoozeUntilMs = System.currentTimeMillis() + 5 * 60_000L
+        val end = System.currentTimeMillis() + 5 * 60_000L
+        intentionalEndMs = end
+        snoozeUntilMs = end
         recentSwitches.clear()
         removePauseOverlay()
     }
