@@ -3,8 +3,13 @@ package com.driftanchor.app
 import android.app.AppOpsManager
 import android.content.Context
 import android.graphics.Color
+import android.media.AudioAttributes
 import android.os.Build
 import android.os.Process
+import android.os.VibrationAttributes
+import android.os.VibrationEffect
+import android.os.Vibrator
+import android.os.VibratorManager
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
@@ -74,6 +79,9 @@ object Prefs {
     fun getPingMinutes(ctx: Context): Int = prefs(ctx).getInt("ping_minutes", 10)
     fun setPingMinutes(ctx: Context, v: Int) = prefs(ctx).edit().putInt("ping_minutes", v).apply()
 
+    fun getSessionLimitMinutes(ctx: Context): Int = prefs(ctx).getInt("session_limit_minutes", 25)
+    fun setSessionLimitMinutes(ctx: Context, v: Int) = prefs(ctx).edit().putInt("session_limit_minutes", v).apply()
+
     fun isPillEnabled(ctx: Context): Boolean = prefs(ctx).getBoolean("pill_enabled", true)
     fun setPillEnabled(ctx: Context, v: Boolean) = prefs(ctx).edit().putBoolean("pill_enabled", v).apply()
 
@@ -139,5 +147,39 @@ object Prefs {
     fun getTodaySwitches(ctx: Context): Int {
         ensureToday(ctx)
         return prefs(ctx).getInt("today_switches", 0)
+    }
+}
+
+fun triggerHapticPing(ctx: Context) {
+    try {
+        val vibrator = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+            val vm = ctx.getSystemService(Context.VIBRATOR_MANAGER_SERVICE) as VibratorManager
+            vm.defaultVibrator
+        } else {
+            @Suppress("DEPRECATION")
+            ctx.getSystemService(Context.VIBRATOR_SERVICE) as Vibrator
+        }
+        if (!vibrator.hasVibrator()) return
+
+        val timings = longArrayOf(0, 180, 120, 180)
+        val effect = if (vibrator.hasAmplitudeControl()) {
+            VibrationEffect.createWaveform(timings, intArrayOf(0, 255, 0, 255), -1)
+        } else {
+            VibrationEffect.createWaveform(timings, -1)
+        }
+
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+            val attrs = VibrationAttributes.Builder()
+                .setUsage(VibrationAttributes.USAGE_NOTIFICATION)
+                .build()
+            vibrator.vibrate(effect, attrs)
+        } else {
+            val attrs = AudioAttributes.Builder()
+                .setUsage(AudioAttributes.USAGE_NOTIFICATION)
+                .build()
+            @Suppress("DEPRECATION")
+            vibrator.vibrate(effect, attrs)
+        }
+    } catch (_: Exception) {
     }
 }

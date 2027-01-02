@@ -178,6 +178,37 @@ class MainActivity : AppCompatActivity() {
                     updatePingLabel()
                 }
                 override fun onStartTrackingTouch(sb: SeekBar?) {}
+                override fun onStopTrackingTouch(sb: SeekBar?) {
+                    if (Prefs.getPingMinutes(this@MainActivity) > 0) {
+                        triggerHapticPing(this@MainActivity)
+                    }
+                }
+            })
+        })
+        tuningCard.addView(spacer(10))
+
+        val sessionLimits = listOf(0, 15, 20, 25, 30, 45)
+        val sessionLimitLabel = TextView(this).apply {
+            setTextColor(UiColors.TEXT_PRIMARY)
+            textSize = 14f
+        }
+        fun updateSessionLimitLabel() {
+            val m = Prefs.getSessionLimitMinutes(this)
+            sessionLimitLabel.text = if (m == 0) "Long-session check-in: Off" else "Long-session check-in after ${m} mins"
+        }
+        updateSessionLimitLabel()
+        tuningCard.addView(sessionLimitLabel)
+
+        tuningCard.addView(SeekBar(this).apply {
+            max = sessionLimits.lastIndex
+            val cur = Prefs.getSessionLimitMinutes(this@MainActivity)
+            progress = sessionLimits.indexOf(cur).let { if (it >= 0) it else sessionLimits.indexOf(25) }
+            setOnSeekBarChangeListener(object : SeekBar.OnSeekBarChangeListener {
+                override fun onProgressChanged(sb: SeekBar?, p: Int, fromUser: Boolean) {
+                    Prefs.setSessionLimitMinutes(this@MainActivity, sessionLimits[p.coerceIn(0, sessionLimits.lastIndex)])
+                    updateSessionLimitLabel()
+                }
+                override fun onStartTrackingTouch(sb: SeekBar?) {}
                 override fun onStopTrackingTouch(sb: SeekBar?) {}
             })
         })

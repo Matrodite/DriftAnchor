@@ -22,9 +22,6 @@ import android.os.Handler
 import android.os.IBinder
 import android.os.Looper
 import android.os.PowerManager
-import android.os.VibrationEffect
-import android.os.Vibrator
-import android.os.VibratorManager
 import android.provider.Settings
 import android.view.Gravity
 import android.view.KeyEvent
@@ -33,6 +30,7 @@ import android.view.WindowManager
 import android.widget.LinearLayout
 import android.widget.TextView
 import androidx.core.app.NotificationCompat
+import java.util.Locale
 
 class MonitorService : Service() {
 
@@ -68,6 +66,7 @@ class MonitorService : Service() {
     private var unsavedScrollMs = 0L
     private var awayFromTriggersMs = 0L
     private var lastPingBucket = 0
+    private var lastSessionCheckInBucket = 0
     private var snoozeUntilMs = 0L
     private var intentionalEndMs = 0L
 
@@ -75,6 +74,15 @@ class MonitorService : Service() {
         override fun run() {
             tick()
             handler.postDelayed(this, POLL_MS)
+        }
+    }
+
+    private val countdownTickRunnable = object : Runnable {
+        override fun run() {
+            if (intentionalEndMs > 0L && pillView != null) {
+                renderPillTextAndColor()
+                handler.postDelayed(this, 1_000L)
+            }
         }
     }
 
@@ -101,6 +109,7 @@ class MonitorService : Service() {
 
     override fun onDestroy() {
         handler.removeCallbacks(pollRunnable)
+        handler.removeCallbacks(countdownTickRunnable)
         flushScrollStats()
         breathTimer?.cancel()
         removePill()
@@ -213,8 +222,25 @@ class MonitorService : Service() {
                 }
             }
 
+            val limitMin = Prefs.getSessionLimitMinutes(this)
+            if (limitMin > 0) {
+                val bucket = (sessionScrollMs / (limitMin * 60_000L)).toInt()
+                if (bucket > lastSessionCheckInBucket) {
+                    lastSessionCheckInBucket = bucket
+                    if (now > snoozeUntilMs && pauseView == null) {
+                        gentleHapticPing()
+                        showPatternPauseOverlay(
+                            testMode = false,
+                            timerExpired = false,
+                            longSessionMins = (sessionScrollMs / 60_000L).toInt()
+                        )
+                    }
+                }
+            }
+
             if (intentionalEndMs > 0L && now >= intentionalEndMs && pauseView == null) {
                 intentionalEndMs = 0L
+                handler.removeCallbacks(countdownTickRunnable)
                 gentleHapticPing()
                 showPatternPauseOverlay(testMode = false, timerExpired = true)
             }
@@ -243,7 +269,9 @@ class MonitorService : Service() {
         flushScrollStats()
         sessionScrollMs = 0L
         lastPingBucket = 0
+        lastSessionCheckInBucket = 0
         intentionalEndMs = 0L
+        handler.removeCallbacks(countdownTickRunnable)
         snoozeUntilMs = 0L
         removePill()
     }
@@ -282,19 +310,7 @@ class MonitorService : Service() {
     }
 
     private fun gentleHapticPing() {
-        try {
-            val vibrator = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
-                val vm = getSystemService(Context.VIBRATOR_MANAGER_SERVICE) as VibratorManager
-                vm.defaultVibrator
-            } else {
-                @Suppress("DEPRECATION")
-                getSystemService(Context.VIBRATOR_SERVICE) as Vibrator
-            }
-            if (vibrator.hasVibrator()) {
-                vibrator.vibrate(VibrationEffect.createWaveform(longArrayOf(0, 120, 100, 120), -1))
-            }
-        } catch (_: Exception) {
-        }
+        triggerHapticPing(this)
     }
 
     private fun isLandscape(): Boolean {
@@ -320,20 +336,18 @@ class MonitorService : Service() {
         }
     }
 
-    private fun updateOrShowPill() {
-        if (!Settings.canDrawOverlays(this)) return
-
-        val mins = (sessionScrollMs / 60_000L).toInt()
-        val secs = ((sessionScrollMs % 60_000L) / 1000L).toInt()
+    private fun renderPillTextAndColor() {
+        val tv = pillView ?: return
         val label: String
         val bgColor: Int
         if (intentionalEndMs > 0L) {
-            val remMs = (intentionalEndMs - System.currentTimeMillis()).coerceAtLeast(0L)
-            val remMin = ((remMs + 59_999L) / 60_000L).toInt()
-            val remSec = ((remMs + 999L) / 1000L).toInt().coerceAtMost(59)
-            label = if (remMs >= 60_000L) " ${remMin}m left" else " ${remSec}s left"
-            bgColor = if (remMs < 60_000L) UiColors.AMBER else UiColors.SAND
+            val remainingMs = (intentionalEndMs - System.currentTimeMillis()).coerceAtLeast(0L)
+            val totalSec = ((remainingMs + 999L) / 1000L).toInt()
+            label = String.format(Locale.US, "⏳ %d:%02d", totalSec / 60, totalSec % 60)
+            bgColor = if (remainingMs < 60_000L) UiColors.AMBER else UiColors.SAND
         } else {
+            val mins = (sessionScrollMs / 60_000L).toInt()
+            val secs = ((sessionScrollMs % 60_000L) / 1000L).toInt()
             val timeText = if (mins > 0) "${mins}m" else "${secs}s"
             label = "⏱ $timeText  •  ↻ ${recentSwitches.size}"
             bgColor = when {
@@ -342,6 +356,23 @@ class MonitorService : Service() {
                 else -> UiColors.SAGE
             }
         }
+
+        if (label != lastPillLabel) {
+            tv.text = label
+            lastPillLabel = label
+        }
+        if (bgColor != lastPillColor) {
+            tv.background = GradientDrawable().apply {
+                cornerRadius = dp(20).toFloat()
+                setColor(bgColor)
+                alpha = 230
+            }
+            lastPillColor = bgColor
+        }
+    }
+
+    private fun updateOrShowPill() {
+        if (!Settings.canDrawOverlays(this)) return
 
         val orientation = resources.configuration.orientation
         val landscape = orientation == Configuration.ORIENTATION_LANDSCAPE
@@ -407,21 +438,16 @@ class MonitorService : Service() {
             }
         }
 
-        if (label != lastPillLabel) {
-            pillView?.text = label
-            lastPillLabel = label
-        }
-        if (bgColor != lastPillColor) {
-            pillView?.background = GradientDrawable().apply {
-                cornerRadius = dp(20).toFloat()
-                setColor(bgColor)
-                alpha = 230
-            }
-            lastPillColor = bgColor
+        renderPillTextAndColor()
+
+        handler.removeCallbacks(countdownTickRunnable)
+        if (intentionalEndMs > 0L && pillView != null) {
+            handler.postDelayed(countdownTickRunnable, 1_000L)
         }
     }
 
     private fun removePill() {
+        handler.removeCallbacks(countdownTickRunnable)
         pillView?.let {
             try {
                 windowManager.removeView(it)
@@ -433,7 +459,11 @@ class MonitorService : Service() {
         lastPillColor = null
     }
 
-    private fun showPatternPauseOverlay(testMode: Boolean, timerExpired: Boolean = false) {
+    private fun showPatternPauseOverlay(
+        testMode: Boolean,
+        timerExpired: Boolean = false,
+        longSessionMins: Int = 0
+    ) {
         if (!Settings.canDrawOverlays(this)) return
         removePill()
         removePauseOverlay()
@@ -473,6 +503,7 @@ class MonitorService : Service() {
             text = when {
                 testMode -> "Preview: Here's what pops up when app-hopping kicks in."
                 timerExpired -> "Your 5 intentional minutes are up."
+                longSessionMins > 0 -> "You've been scrolling for ${longSessionMins} mins straight."
                 else -> "You've hopped between $switches apps in $windowMin mins."
             }
             textSize = 20f
@@ -482,10 +513,10 @@ class MonitorService : Service() {
         }
 
         val sub = TextView(this).apply {
-            text = if (timerExpired) {
-                "Ready to wrap up, or want another intentional check-in?"
-            } else {
-                "Current scroll time: ${sessionMin}m. Are we scrolling to Rest, Stimulate, or Avoid something?"
+            text = when {
+                timerExpired -> "Ready to wrap up, or want another intentional check-in?"
+                longSessionMins > 0 -> "Checking in, no shame—still intentional, or stuck in a tunnel?"
+                else -> "Current scroll time: ${sessionMin}m. Are we scrolling to Rest, Stimulate, or Avoid something?"
             }
             textSize = 14f
             setTextColor(Color.parseColor("#AAB6B1"))
@@ -512,7 +543,6 @@ class MonitorService : Service() {
             })
             contentContainer.addView(spacer(10))
             contentContainer.addView(makeActionButton("🏠  I'm Done — Go Home", Color.parseColor("#362727"), UiColors.EXIT_TEXT) {
-                recentSwitches.clear()
                 removePauseOverlay()
                 goHome()
             })
@@ -573,7 +603,6 @@ class MonitorService : Service() {
 
         starters.forEach { item ->
             container.addView(makeActionButton("•  $item", Color.parseColor("#26332F"), UiColors.TEXT_PRIMARY) {
-                recentSwitches.clear()
                 removePauseOverlay()
                 goHome()
             })
@@ -630,7 +659,6 @@ class MonitorService : Service() {
                 container.addView(statusTv)
                 container.addView(countTv)
                 container.addView(makeActionButton("🏠  Go Home", UiColors.SAGE, UiColors.SAGE_DARK_TEXT) {
-                    recentSwitches.clear()
                     removePauseOverlay()
                     goHome()
                 })
