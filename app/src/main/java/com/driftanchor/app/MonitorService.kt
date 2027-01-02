@@ -40,7 +40,7 @@ class MonitorService : Service() {
         private const val NOTIF_ID = 101
         private const val POLL_MS = 2_000L
         private const val FLUSH_INTERVAL_MS = 30_000L
-        private const val SESSION_RESET_AWAY_MS = 45_000L
+        private const val SESSION_RESET_AWAY_MS = 180_000L
     }
 
     private val handler = Handler(Looper.getMainLooper())
@@ -256,11 +256,10 @@ class MonitorService : Service() {
                 showPatternPauseOverlay(testMode = false)
             }
         } else {
+            removePill()
             awayFromTriggersMs += POLL_MS
             if (awayFromTriggersMs >= SESSION_RESET_AWAY_MS) {
                 resetSession()
-            } else if (fg == packageName) {
-                removePill()
             }
         }
     }
